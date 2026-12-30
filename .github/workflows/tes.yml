@@ -1,0 +1,21 @@
+name: tes-blender
+on: {push: {branches: [main]}, workflow_dispatch: {}}
+permissions: {contents: write}
+jobs:
+  tes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.11'}
+      - run: pip install 'bpy==4.5.*' playwright pillow numpy && python -m playwright install --with-deps chromium
+      - run: sudo apt-get install -y libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 >/dev/null
+      - run: |
+          F=888,889,890,891
+          python export.py $F x
+          PCT=67 python blend.py x r $F 10 | tee log.txt
+          python gabung_lapisan.py x r j
+          { nproc; grep '^frame' log.txt; } > waktu.txt
+      - run: gh release create "tes-${{ github.run_number }}" waktu.txt j/00888.jpg --prerelease -t Tes -n Tes
+        env: {GH_TOKEN: '${{ github.token }}'}
