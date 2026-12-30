@@ -1,0 +1,40 @@
+name: merge-only-final
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  merge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Download 19 existing shards from run 52723402864
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 52723402864
+          github-token: ${{ github.token }}
+          path: old_artifacts
+      - name: Download 6 shard-4 parts from run 52756518671
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 52756518671
+          github-token: ${{ github.token }}
+          path: new_artifacts
+      - name: Assemble MP4 and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          mkdir -p frames
+          for t in old_artifacts/shard-*/*.tar new_artifacts/s4-part-*/*.tar; do
+            echo "Extracting $t"
+            tar -xf "$t" -C frames
+          done
+          COUNT=$(ls frames/*.jpg | wc -l)
+          echo "Total frames extracted: $COUNT"
+          ffmpeg -y -framerate 30 -pattern_type glob -i 'frames/*.jpg' -c:v libx264 -pix_fmt yuv420p -crf 18 -movflags +faststart satu_gang_final.mp4
+          ls -lh satu_gang_final.mp4
+          gh release create "render-final-v1" satu_gang_final.mp4             --repo "${{ github.repository }}"             -t "Satu Gang Final (30fps, 67%, 10s)"             -n "Total frames: ${COUNT} | FPS: 30 | Resolusi: 67% (upscale 1080x1920) | Samples: 10"
