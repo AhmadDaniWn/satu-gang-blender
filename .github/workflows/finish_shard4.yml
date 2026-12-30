@@ -1,0 +1,91 @@
+name: finish-shard4-and-merge
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  render_s4:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0,1,2,3,4,5]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          pip install -q 'bpy==4.5.*' playwright pillow numpy
+          python -m playwright install --with-deps chromium
+          sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libxkbcommon0 libsm6 >/dev/null
+      - name: Render shard 4 part ${{ matrix.part }}
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          python - << 'PY'
+          import os, subprocess, shutil, pathlib
+          part = int(os.environ['PART'])
+          # Shard 4 of 20 over 0..5399 = frames 1080..1349 (270 frames)
+          s4_frames = list(range(1080, 1350))
+          start = (part * len(s4_frames)) // 6
+          end = ((part + 1) * len(s4_frames)) // 6
+          my_frames = s4_frames[start:end]
+          print(f"Shard 4 part {part}: {len(my_frames)} frames ({my_frames[0]}..{my_frames[-1]})", flush=True)
+          pathlib.Path('j').mkdir(exist_ok=True)
+          batch_size = 15
+          for i in range(0, len(my_frames), batch_size):
+              batch = my_frames[i:i+batch_size]
+              fstr = ','.join(str(x) for x in batch)
+              print(f"--- Batch {batch[0]}..{batch[-1]} ---", flush=True)
+              subprocess.run(['python', 'export.py', fstr, 'x'], check=True)
+              env = os.environ.copy()
+              env['PCT'] = '67'
+              subprocess.run(['python', 'blend.py', 'x', 'r', fstr, '10'], env=env, check=True)
+              subprocess.run(['python', 'gabung_lapisan.py', 'x', 'r', 'j'], check=True)
+              shutil.rmtree('x', ignore_errors=True)
+              shutil.rmtree('r', ignore_errors=True)
+          PY
+          tar -cf "s4-part-${PART}.tar" -C j .
+          ls -lh "s4-part-${PART}.tar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s4-part-${{ matrix.part }}
+          path: s4-part-${{ matrix.part }}.tar
+          retention-days: 7
+
+  merge:
+    needs: render_s4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Download 19 existing shards from run 52723402864
+        uses: actions/download-artifact@v4
+        with:
+          run-id: 52723402864
+          github-token: ${{ github.token }}
+          path: old_artifacts
+      - name: Download 6 shard-4 parts
+        uses: actions/download-artifact@v4
+        with:
+          path: new_artifacts
+      - name: Assemble MP4 and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          mkdir -p frames
+          for t in old_artifacts/shard-*/*.tar new_artifacts/s4-part-*/*.tar; do
+            echo "Extracting $t"
+            tar -xf "$t" -C frames
+          done
+          COUNT=$(ls frames/*.jpg | wc -l)
+          echo "Total frames extracted: $COUNT"
+          ffmpeg -y -framerate 30 -pattern_type glob -i 'frames/*.jpg' -c:v libx264 -pix_fmt yuv420p -crf 18 -movflags +faststart satu_gang_final.mp4
+          ls -lh satu_gang_final.mp4
+          gh release create "render-final-${{ github.run_number }}" satu_gang_final.mp4             -t "Satu Gang Final (30fps, 67%, 10s)"             -n "Total frames: ${COUNT} | FPS: 30 | Resolusi: 67% (upscale 1080x1920) | Samples: 10"
